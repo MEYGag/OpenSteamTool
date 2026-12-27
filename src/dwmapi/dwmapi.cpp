@@ -2,6 +2,32 @@
 
 #include <windows.h>
 #include <cstring>
+#include <string>
+
+static HMODULE g_hRealDwmApi = nullptr;
+using DwmSetWindowAttribute_t = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+using DwmExtendFrameIntoClientArea_t = HRESULT(WINAPI*)(HWND, const void*);
+static DwmSetWindowAttribute_t o_DwmSetWindowAttribute = nullptr;
+static DwmExtendFrameIntoClientArea_t o_DwmExtendFrameIntoClientArea = nullptr;
+
+// Preload the real System32 dwmapi.dll so forwarded exports resolve reliably.
+static void LoadRealDwmApi()
+{
+    if (g_hRealDwmApi) return;
+
+    char sysDir[MAX_PATH];
+    if (GetSystemDirectoryA(sysDir, MAX_PATH) == 0) return;
+
+    std::string realPath = std::string(sysDir) + "\\dwmapi.dll";
+    g_hRealDwmApi = LoadLibraryA(realPath.c_str());
+    if (g_hRealDwmApi)
+    {
+        o_DwmSetWindowAttribute = reinterpret_cast<DwmSetWindowAttribute_t>(
+            GetProcAddress(g_hRealDwmApi, "DwmSetWindowAttribute"));
+        o_DwmExtendFrameIntoClientArea = reinterpret_cast<DwmExtendFrameIntoClientArea_t>(
+            GetProcAddress(g_hRealDwmApi, "DwmExtendFrameIntoClientArea"));
+    }
+}
 
 
 #pragma comment(linker, "/EXPORT:DllCanUnloadNow=DWMAPI.DllCanUnloadNow,@111")
@@ -12,7 +38,6 @@
 #pragma comment(linker, "/EXPORT:DwmEnableBlurBehindWindow=DWMAPI.DwmEnableBlurBehindWindow,@119")
 #pragma comment(linker, "/EXPORT:DwmEnableComposition=DWMAPI.DwmEnableComposition,@102")
 #pragma comment(linker, "/EXPORT:DwmEnableMMCSS=DWMAPI.DwmEnableMMCSS,@120")
-#pragma comment(linker, "/EXPORT:DwmExtendFrameIntoClientArea=DWMAPI.DwmExtendFrameIntoClientArea,@121")
 #pragma comment(linker, "/EXPORT:DwmFlush=DWMAPI.DwmFlush,@122")
 #pragma comment(linker, "/EXPORT:DwmGetColorizationColor=DWMAPI.DwmGetColorizationColor,@123")
 #pragma comment(linker, "/EXPORT:DwmGetCompositionTimingInfo=DWMAPI.DwmGetCompositionTimingInfo,@125")
@@ -31,7 +56,6 @@
 #pragma comment(linker, "/EXPORT:DwmSetIconicLivePreviewBitmap=DWMAPI.DwmSetIconicLivePreviewBitmap,@194")
 #pragma comment(linker, "/EXPORT:DwmSetIconicThumbnail=DWMAPI.DwmSetIconicThumbnail,@195")
 #pragma comment(linker, "/EXPORT:DwmSetPresentParameters=DWMAPI.DwmSetPresentParameters,@196")
-#pragma comment(linker, "/EXPORT:DwmSetWindowAttribute=DWMAPI.DwmSetWindowAttribute,@197")
 #pragma comment(linker, "/EXPORT:DwmShowContact=DWMAPI.DwmShowContact,@198")
 #pragma comment(linker, "/EXPORT:DwmTetherContact=DWMAPI.DwmTetherContact,@199")
 #pragma comment(linker, "/EXPORT:DwmTetherTextContact=DWMAPI.DwmTetherTextContact,@156")
@@ -108,6 +132,25 @@
 #pragma comment(linker, "/EXPORT:#186=DWMAPI.#186,@186,NONAME")
 #pragma comment(linker, "/EXPORT:#187=DWMAPI.#187,@187,NONAME")
 
+// Direct wrappers for exports imported by SteamUI.dll and bin\vgui2_s.dll.
+extern "C" __declspec(dllexport) HRESULT WINAPI DwmSetWindowAttribute(
+    HWND hwnd, DWORD dwAttribute, LPCVOID pvAttribute, DWORD cbAttribute)
+{
+    if (!g_hRealDwmApi) LoadRealDwmApi();
+    return o_DwmSetWindowAttribute
+        ? o_DwmSetWindowAttribute(hwnd, dwAttribute, pvAttribute, cbAttribute)
+        : E_FAIL;
+}
+
+extern "C" __declspec(dllexport) HRESULT WINAPI DwmExtendFrameIntoClientArea(
+    HWND hWnd, const void* pMarInset)
+{
+    if (!g_hRealDwmApi) LoadRealDwmApi();
+    return o_DwmExtendFrameIntoClientArea
+        ? o_DwmExtendFrameIntoClientArea(hWnd, pMarInset)
+        : E_FAIL;
+}
+
 // Only inject when the host process is steam.exe (case-insensitive).
 // LoadLibraryA itself guarantees that OpenSteamTool.dll's DllMain
 // runs at most once per process, so multiple hijack DLLs can safely
@@ -133,6 +176,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, PVOID pvReserved)
     case DLL_PROCESS_ATTACH:
         {
             DisableThreadLibraryCalls(hModule);
+            LoadRealDwmApi();
             if ( !OpenSteamToolLoad() )
                 return FALSE;
             break;
